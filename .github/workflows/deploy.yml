@@ -1,0 +1,53 @@
+name: Deploy
+
+# A cada push na main: publica o site no servidor Apache (fasttech.app.br).
+# Também pode ser disparado manualmente em Actions > Deploy > Run workflow.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Evita dois deploys ao mesmo tempo (o mais novo cancela o anterior).
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Publicar no servidor
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          DEST: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          # --delete remove do servidor o que saiu do repositório.
+          # Arquivos excluídos aqui não vão para o servidor e, se já estiverem lá, são preservados.
+          rsync -az --delete --no-owner --no-group --omit-dir-times \
+            --exclude '.git' --exclude '.github' --exclude '.dist' --exclude '.htaccess' \
+            --exclude 'README.md' --exclude 'vercel.json' \
+            -e "ssh -p $PORT -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
+            ./ "$USER@$HOST:$DEST/"
+
+      # Confere que o site no ar está servindo a versão recém-publicada.
+      # O parâmetro evita uma resposta em cache na Cloudflare.
+      - name: Verificar publicação
+        run: |
+          curl -fsS --retry 3 --retry-all-errors "https://fasttech.app.br/styles.css?deploy=$GITHUB_RUN_ID" -o served.css
+          cmp served.css styles.css
